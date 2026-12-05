@@ -1,0 +1,109 @@
+"""Command-line interface for the expense tracker."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Sequence
+
+from . import storage
+from .storage import Expense, ExpenseError
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="expenses",
+        description="Track daily expenses in a CSV file.",
+    )
+    parser.add_argument(
+        "--file",
+        metavar="PATH",
+        help=f"CSV file to use (default: ${storage.ENV_FILE} or {storage.DEFAULT_FILE})",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    add = subparsers.add_parser("add", help="record a new expense")
+    add.add_argument("amount", help="amount spent, e.g. 4.50")
+    add.add_argument("--date", default=None, help="date (YYYY-MM-DD), default today")
+    add.add_argument("--category", default="general", help="category, default 'general'")
+    add.add_argument("--note", default="", help="free-text note")
+
+    list_cmd = subparsers.add_parser("list", help="list expenses, oldest first")
+    list_cmd.add_argument("--month", default=None, help="only show YYYY-MM")
+
+    total = subparsers.add_parser("monthly-total", help="sum expenses for one month")
+    total.add_argument("--month", default=None, help="month (YYYY-MM), default this month")
+
+    return parser
+
+
+def _cmd_add(args: argparse.Namespace, path: Path) -> int:
+    expense = Expense(
+        date=storage.parse_date(args.date) if args.date else date.today(),
+        amount=storage.parse_amount(args.amount),
+        category=args.category.strip() or "general",
+        note=args.note.strip(),
+    )
+    storage.add_expense(path, expense)
+    print(f"Added {expense.amount:.2f} on {expense.date.isoformat()} ({expense.category})")
+    return 0
+
+
+def _cmd_list(args: argparse.Namespace, path: Path) -> int:
+    month = storage.parse_month(args.month) if args.month else None
+    expenses = storage.sort_expenses(storage.filter_month(storage.load_expenses(path), month))
+    if not expenses:
+        print("No expenses found.")
+        return 0
+
+    rows = [
+        (expense.date.isoformat(), f"{expense.amount:.2f}", expense.category, expense.note)
+        for expense in expenses
+    ]
+    headers = ("DATE", "AMOUNT", "CATEGORY", "NOTE")
+    widths = [max(len(row[i]) for row in (*rows, headers)) for i in range(len(headers))]
+
+    def render(row: Sequence[str]) -> str:
+        cells = [
+            f"{cell:<{width}}" if i < len(headers) - 1 else cell
+            for i, (cell, width) in enumerate(zip(row, widths))
+        ]
+        return "  ".join(cells).rstrip()
+
+    print(render(headers))
+    for row in rows:
+        print(render(row))
+    total = sum((expense.amount for expense in expenses), Decimal("0.00"))
+    print(f"{len(expenses)} expense(s), total {total:.2f}")
+    return 0
+
+
+def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
+    month = storage.parse_month(args.month) if args.month else date.today().strftime("%Y-%m")
+    total, count = storage.monthly_total(storage.load_expenses(path), month)
+    print(f"{month}: {total:.2f} ({count} expense(s))")
+    return 0
+
+
+COMMANDS = {
+    "add": _cmd_add,
+    "list": _cmd_list,
+    "monthly-total": _cmd_monthly_total,
+}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    path = storage.resolve_path(args.file)
+    try:
+        return COMMANDS[args.command](args, path)
+    except ExpenseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1

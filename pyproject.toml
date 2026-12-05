@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "expenses-cli"
+version = "0.1.0"
+description = "A small CLI that tracks daily expenses in a CSV file"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+expenses = "expenses.cli:main"
+
+[tool.setuptools]
+packages = ["expenses"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
