@@ -76,6 +76,95 @@ def test_parse_month_accepts_valid_value():
     assert storage.parse_month("2024-05") == "2024-05"
 
 
+def test_save_expenses_replaces_contents_with_header(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense(day="2024-05-01"))
+    storage.add_expense(path, make_expense(day="2024-05-02"))
+
+    replacement = [make_expense(day="2024-07-04", amount="9.99", category="food", note="bbq")]
+    storage.save_expenses(path, replacement)
+
+    assert storage.load_expenses(path) == replacement
+    assert path.read_text() == "date,amount,category,note\n2024-07-04,9.99,food,bbq\n"
+
+
+def test_save_expenses_with_no_rows_writes_header_only(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.save_expenses(path, [])
+
+    assert path.read_text() == "date,amount,category,note\n"
+    assert storage.load_expenses(path) == []
+
+
+def test_save_expenses_leaves_no_temp_files_behind(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.save_expenses(path, [make_expense()])
+    storage.save_expenses(path, [])
+
+    assert [entry.name for entry in tmp_path.iterdir()] == ["expenses.csv"]
+
+
+def test_numbered_expenses_counts_oldest_first():
+    late = make_expense("2024-05-02", "1.00")
+    early = make_expense("2024-05-01", "2.00")
+
+    assert storage.numbered_expenses([late, early]) == [(1, early), (2, late)]
+
+
+def test_delete_expense_removes_the_numbered_row(tmp_path):
+    path = tmp_path / "expenses.csv"
+    expenses = [
+        make_expense("2024-05-03", "3.00", category="travel"),
+        make_expense("2024-05-01", "1.00"),
+        make_expense("2024-05-02", "2.00"),
+    ]
+    for expense in expenses:
+        storage.add_expense(path, expense)
+
+    removed = storage.delete_expense(path, 1)
+
+    assert removed == expenses[1]
+    assert storage.load_expenses(path) == [expenses[0], expenses[2]]
+
+
+def test_delete_expense_picks_row_by_position_not_by_value(tmp_path):
+    path = tmp_path / "expenses.csv"
+    first = make_expense("2024-05-01", "1.00")
+    second = make_expense("2024-05-01", "2.00")
+    for expense in (first, second):
+        storage.add_expense(path, expense)
+
+    assert storage.delete_expense(path, 1) == first
+    assert storage.load_expenses(path) == [second]
+
+
+def test_delete_expense_of_last_row_leaves_empty_history(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense())
+
+    storage.delete_expense(path, 1)
+
+    assert storage.load_expenses(path) == []
+
+
+@pytest.mark.parametrize("number", [0, -1, 3])
+def test_delete_expense_rejects_numbers_out_of_range(tmp_path, number):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense(day="2024-05-01"))
+    storage.add_expense(path, make_expense(day="2024-05-02"))
+    before = path.read_text()
+
+    with pytest.raises(ExpenseError, match=f"no expense #{number}"):
+        storage.delete_expense(path, number)
+
+    assert path.read_text() == before
+
+
+def test_delete_expense_on_missing_file_raises(tmp_path):
+    with pytest.raises(ExpenseError, match="there are no expenses"):
+        storage.delete_expense(tmp_path / "nope.csv", 1)
+
+
 def test_load_reports_line_number_for_bad_rows(tmp_path):
     path = tmp_path / "expenses.csv"
     path.write_text(

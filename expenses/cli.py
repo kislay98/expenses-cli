@@ -13,6 +13,17 @@ from . import storage
 from .storage import Expense, ExpenseError
 
 
+def _line_number(value: str) -> int:
+    """argparse type for the ``delete`` row number."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid line number {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"invalid line number {value!r}, expected 1 or greater")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="expenses",
@@ -34,6 +45,14 @@ def build_parser() -> argparse.ArgumentParser:
     list_cmd = subparsers.add_parser("list", help="list expenses, oldest first")
     list_cmd.add_argument("--month", default=None, help="only show YYYY-MM")
 
+    delete = subparsers.add_parser("delete", help="remove the expense with the given line number")
+    delete.add_argument(
+        "number",
+        type=_line_number,
+        metavar="NUMBER",
+        help="number shown by list, e.g. 3",
+    )
+
     total = subparsers.add_parser("monthly-total", help="sum expenses for one month")
     total.add_argument("--month", default=None, help="month (YYYY-MM), default this month")
 
@@ -54,30 +73,52 @@ def _cmd_add(args: argparse.Namespace, path: Path) -> int:
 
 def _cmd_list(args: argparse.Namespace, path: Path) -> int:
     month = storage.parse_month(args.month) if args.month else None
-    expenses = storage.sort_expenses(storage.filter_month(storage.load_expenses(path), month))
-    if not expenses:
+    numbered = storage.numbered_expenses(storage.load_expenses(path))
+    # Numbers come from the full history, so they stay valid for `delete`
+    # even when this listing is filtered by month.
+    selected = [(number, e) for number, e in numbered if month is None or e.month == month]
+    if not selected:
         print("No expenses found.")
         return 0
 
     rows = [
-        (expense.date.isoformat(), f"{expense.amount:.2f}", expense.category, expense.note)
-        for expense in expenses
+        (
+            str(number),
+            expense.date.isoformat(),
+            f"{expense.amount:.2f}",
+            expense.category,
+            expense.note,
+        )
+        for number, expense in selected
     ]
-    headers = ("DATE", "AMOUNT", "CATEGORY", "NOTE")
+    headers = ("#", "DATE", "AMOUNT", "CATEGORY", "NOTE")
     widths = [max(len(row[i]) for row in (*rows, headers)) for i in range(len(headers))]
 
     def render(row: Sequence[str]) -> str:
-        cells = [
-            f"{cell:<{width}}" if i < len(headers) - 1 else cell
-            for i, (cell, width) in enumerate(zip(row, widths))
-        ]
+        cells = []
+        for i, (cell, width) in enumerate(zip(row, widths)):
+            if i == len(headers) - 1:
+                cells.append(cell)
+            elif i == 0:
+                cells.append(f"{cell:>{width}}")
+            else:
+                cells.append(f"{cell:<{width}}")
         return "  ".join(cells).rstrip()
 
     print(render(headers))
     for row in rows:
         print(render(row))
-    total = sum((expense.amount for expense in expenses), Decimal("0.00"))
-    print(f"{len(expenses)} expense(s), total {total:.2f}")
+    total = sum((expense.amount for _, expense in selected), Decimal("0.00"))
+    print(f"{len(selected)} expense(s), total {total:.2f}")
+    return 0
+
+
+def _cmd_delete(args: argparse.Namespace, path: Path) -> int:
+    expense = storage.delete_expense(path, args.number)
+    print(
+        f"Deleted #{args.number}: {expense.amount:.2f} on "
+        f"{expense.date.isoformat()} ({expense.category})"
+    )
     return 0
 
 
@@ -91,6 +132,7 @@ def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
 COMMANDS = {
     "add": _cmd_add,
     "list": _cmd_list,
+    "delete": _cmd_delete,
     "monthly-total": _cmd_monthly_total,
 }
 

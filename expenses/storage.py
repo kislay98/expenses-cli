@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import tempfile
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -115,6 +116,55 @@ def add_expense(path: Path, expense: Expense) -> None:
         if needs_header:
             writer.writeheader()
         writer.writerow(expense.as_row())
+
+
+def save_expenses(path: Path, expenses: Sequence[Expense]) -> None:
+    """Replace the file's contents with ``expenses``, header included.
+
+    The rows are written to a temporary file next to ``path`` and moved into
+    place, so an interrupted write cannot truncate the existing history.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle_fd, temp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f"{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle_fd, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(FIELDS))
+            writer.writeheader()
+            for expense in expenses:
+                writer.writerow(expense.as_row())
+        if path.exists():
+            # Keep the original permissions instead of mkstemp's 0600.
+            os.chmod(temp_name, path.stat().st_mode & 0o777)
+        os.replace(temp_name, path)
+    except BaseException:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+        raise
+
+
+def numbered_expenses(expenses: Iterable[Expense]) -> list[tuple[int, Expense]]:
+    """Pair each expense with the number ``list`` shows for it, oldest first."""
+    return list(enumerate(sort_expenses(list(expenses)), start=1))
+
+
+def delete_expense(path: Path, number: int) -> Expense:
+    """Delete the expense ``list`` shows as ``number`` and return it."""
+    expenses = load_expenses(path)
+    ordered = sort_expenses(expenses)
+    if not 1 <= number <= len(ordered):
+        if not ordered:
+            raise ExpenseError(f"no expense #{number}: there are no expenses")
+        raise ExpenseError(
+            f"no expense #{number}: choose 1-{len(ordered)} ({len(ordered)} expense(s))"
+        )
+
+    target = ordered[number - 1]
+    remaining = list(expenses)
+    remaining.remove(target)
+    save_expenses(path, remaining)
+    return target
 
 
 def filter_month(expenses: Iterable[Expense], month: str | None) -> list[Expense]:

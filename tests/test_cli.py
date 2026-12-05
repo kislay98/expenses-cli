@@ -69,9 +69,10 @@ def test_list_shows_rows_oldest_first_with_total(run):
     lines = out.strip().splitlines()
 
     assert code == 0
-    assert lines[0].split() == ["DATE", "AMOUNT", "CATEGORY", "NOTE"]
-    assert lines[1].startswith("2024-05-01") and "4.00" in lines[1] and "latte" in lines[1]
-    assert lines[2].startswith("2024-05-02")
+    assert lines[0].split() == ["#", "DATE", "AMOUNT", "CATEGORY", "NOTE"]
+    assert lines[1].split()[:3] == ["1", "2024-05-01", "4.00"]
+    assert "latte" in lines[1]
+    assert lines[2].split()[:3] == ["2", "2024-05-02", "2.50"]
     assert lines[3] == "2 expense(s), total 6.50"
 
 
@@ -87,10 +88,101 @@ def test_list_month_filter(run):
     assert "1 expense(s), total 2.00" in out
 
 
+def test_list_keeps_numbers_stable_when_filtered_by_month(run):
+    run("add", "1.00", "--date", "2024-05-01")
+    run("add", "2.00", "--date", "2024-06-01")
+    run("add", "3.00", "--date", "2024-06-02")
+
+    _, out, _ = run("list", "--month", "2024-06")
+
+    # Numbers come from the full history, so #2/#3 are still what `delete` wants.
+    assert [line.split()[:2] for line in out.strip().splitlines()[1:3]] == [
+        ["2", "2024-06-01"],
+        ["3", "2024-06-02"],
+    ]
+
+    code, out, _ = run("delete", "2")
+    _, after, _ = run("list")
+
+    assert code == 0
+    assert "2024-06-01" not in after
+    assert "2024-06-02" in after
+
+
 def test_list_rejects_bad_month(run):
     code, _, err = run("list", "--month", "2024-13")
     assert code == 2
     assert "invalid month" in err
+
+
+def test_delete_removes_the_numbered_row(run, csv_file):
+    run("add", "9.00", "--date", "2024-05-03", "--category", "travel")
+    run("add", "4.00", "--date", "2024-05-01", "--category", "coffee", "--note", "latte")
+    run("add", "2.50", "--date", "2024-05-02", "--category", "food")
+
+    code, out, err = run("delete", "1")
+
+    assert (code, err) == (0, "")
+    assert "Deleted #1: 4.00 on 2024-05-01 (coffee)" in out
+    assert csv_file.read_text().splitlines()[1:] == [
+        "2024-05-03,9.00,travel,",
+        "2024-05-02,2.50,food,",
+    ]
+
+
+def test_delete_updates_what_list_shows(run):
+    run("add", "1.00", "--date", "2024-05-01")
+    run("add", "2.00", "--date", "2024-05-02")
+
+    run("delete", "2")
+    _, out, _ = run("list")
+
+    assert "2024-05-02" not in out
+    assert "1 expense(s), total 1.00" in out
+    assert out.strip().splitlines()[1].split()[:2] == ["1", "2024-05-01"]
+
+
+def test_delete_last_expense_empties_the_list(run, csv_file):
+    run("add", "5.00", "--date", "2024-05-01")
+
+    code, _, _ = run("delete", "1")
+    list_code, out, _ = run("list")
+
+    assert (code, list_code) == (0, 0)
+    assert out.strip() == "No expenses found."
+    assert csv_file.read_text().splitlines() == ["date,amount,category,note"]
+
+
+def test_delete_number_out_of_range_is_an_error(run, csv_file):
+    run("add", "1.00", "--date", "2024-05-01")
+    before = csv_file.read_text()
+
+    code, out, err = run("delete", "7")
+
+    assert (code, out) == (2, "")
+    assert "no expense #7" in err
+    assert "1-1" in err
+    assert csv_file.read_text() == before
+
+
+def test_delete_from_empty_file_is_an_error(run):
+    code, out, err = run("delete", "1")
+
+    assert (code, out) == (2, "")
+    assert "no expense #1" in err
+    assert "no expenses" in err
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "two", "1.5"])
+def test_delete_rejects_bad_line_numbers(csv_file, capsys, value):
+    main(["--file", str(csv_file), "add", "1.00", "--date", "2024-05-01"])
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--file", str(csv_file), "delete", value])
+
+    assert excinfo.value.code == 2
+    assert "invalid line number" in capsys.readouterr().err
 
 
 def test_monthly_total_sums_month(run):
