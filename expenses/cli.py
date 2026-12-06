@@ -14,7 +14,7 @@ from .storage import Expense, ExpenseError
 
 
 def _line_number(value: str) -> int:
-    """argparse type for the ``delete`` row number."""
+    """argparse type for the ``delete``/``edit`` row number."""
     try:
         number = int(value)
     except ValueError as exc:
@@ -53,6 +53,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="number shown by list, e.g. 3",
     )
 
+    edit = subparsers.add_parser(
+        "edit", help="change the amount or category of the expense with the given line number"
+    )
+    edit.add_argument(
+        "number",
+        type=_line_number,
+        metavar="NUMBER",
+        help="number shown by list, e.g. 3",
+    )
+    edit.add_argument("--amount", default=None, help="new amount, e.g. 4.50")
+    edit.add_argument("--category", default=None, help="new category")
+
     total = subparsers.add_parser("monthly-total", help="sum expenses for one month")
     total.add_argument("--month", default=None, help="month (YYYY-MM), default this month")
 
@@ -74,8 +86,8 @@ def _cmd_add(args: argparse.Namespace, path: Path) -> int:
 def _cmd_list(args: argparse.Namespace, path: Path) -> int:
     month = storage.parse_month(args.month) if args.month else None
     numbered = storage.numbered_expenses(storage.load_expenses(path))
-    # Numbers come from the full history, so they stay valid for `delete`
-    # even when this listing is filtered by month.
+    # Numbers come from the full history, so they stay valid for `delete` and
+    # `edit` even when this listing is filtered by month.
     selected = [(number, e) for number, e in numbered if month is None or e.month == month]
     if not selected:
         print("No expenses found.")
@@ -122,6 +134,28 @@ def _cmd_delete(args: argparse.Namespace, path: Path) -> int:
     return 0
 
 
+def _cmd_edit(args: argparse.Namespace, path: Path) -> int:
+    if args.amount is None and args.category is None:
+        raise ExpenseError("nothing to edit: pass --amount and/or --category")
+
+    amount = storage.parse_amount(args.amount) if args.amount is not None else None
+    category = None
+    if args.category is not None:
+        category = args.category.strip()
+        if not category:
+            raise ExpenseError("category must not be empty")
+
+    before, after = storage.edit_expense(path, args.number, amount=amount, category=category)
+
+    changes = []
+    if after.amount != before.amount:
+        changes.append(f"{before.amount:.2f} -> {after.amount:.2f}")
+    if after.category != before.category:
+        changes.append(f"{before.category} -> {after.category}")
+    print(f"Edited #{args.number}: {', '.join(changes)} ({after.date.isoformat()})")
+    return 0
+
+
 def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
     month = storage.parse_month(args.month) if args.month else date.today().strftime("%Y-%m")
     total, count = storage.monthly_total(storage.load_expenses(path), month)
@@ -133,6 +167,7 @@ COMMANDS = {
     "add": _cmd_add,
     "list": _cmd_list,
     "delete": _cmd_delete,
+    "edit": _cmd_edit,
     "monthly-total": _cmd_monthly_total,
 }
 

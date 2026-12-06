@@ -17,6 +17,8 @@ expenses add 4.50 --category coffee --note "flat white"   # defaults to today
 expenses add 12 --date 2024-05-14 --category food
 expenses list                                             # all expenses, oldest first
 expenses list --month 2024-05
+expenses edit 3 --amount 5.25                             # change row #3 from `list`
+expenses edit 3 --category food                           # ...or only its category
 expenses delete 3                                         # remove row #3 from `list`
 expenses monthly-total --month 2024-05                    # defaults to the current month
 ```
@@ -28,9 +30,9 @@ expenses monthly-total --month 2024-05                    # defaults to the curr
 2024-05: 16.50 (2 expense(s))
 ```
 
-### Listing and deleting
+### Listing, editing and deleting
 
-`list` numbers every row in the `#` column, oldest first, and `delete` takes that
+`list` numbers every row in the `#` column, oldest first, and `edit`/`delete` take that
 number:
 
 ```
@@ -39,14 +41,22 @@ number:
 2  2024-05-14  12.00   food
 2 expense(s), total 16.50
 
+$ expenses edit 2 --amount 15.25 --category dining
+Edited #2: 12.00 -> 15.25, food -> dining (2024-05-14)
+
 $ expenses delete 1
 Deleted #1: 4.50 on 2024-05-01 (coffee)
 ```
 
 The numbers always come from the full history, so `list --month 2024-05` keeps showing
-the same numbers and you can delete straight from a filtered view. Deleting rewrites the
-CSV without that row; a number outside the current range is an error and leaves the file
+the same numbers and you can edit or delete straight from a filtered view. Both commands
+rewrite the CSV; a number outside the current range is an error and leaves the file
 untouched.
+
+`edit` needs at least one of `--amount`/`--category` and keeps everything you leave out
+(the date, the note and the row's position in the file, so numbers don't shift). The
+amount is validated like `add`'s and stored with two decimals; an empty category is an
+error rather than silently becoming `general`.
 
 ### Choosing the file
 
@@ -82,5 +92,5 @@ pip install -e ".[dev]"
 pytest
 ```
 
-`tests/test_storage.py` covers CSV round-trips, validation and deletion;
+`tests/test_storage.py` covers CSV round-trips, validation, editing and deletion;
 `tests/test_cli.py` drives `main()` end to end with a temporary CSV file.

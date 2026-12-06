@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -149,22 +149,55 @@ def numbered_expenses(expenses: Iterable[Expense]) -> list[tuple[int, Expense]]:
     return list(enumerate(sort_expenses(list(expenses)), start=1))
 
 
-def delete_expense(path: Path, number: int) -> Expense:
-    """Delete the expense ``list`` shows as ``number`` and return it."""
-    expenses = load_expenses(path)
-    ordered = sort_expenses(expenses)
+def _pick_numbered(ordered: Sequence[Expense], number: int) -> Expense:
+    """Return the expense ``list`` shows as ``number`` from oldest-first ``ordered``."""
     if not 1 <= number <= len(ordered):
         if not ordered:
             raise ExpenseError(f"no expense #{number}: there are no expenses")
         raise ExpenseError(
             f"no expense #{number}: choose 1-{len(ordered)} ({len(ordered)} expense(s))"
         )
+    return ordered[number - 1]
 
-    target = ordered[number - 1]
-    remaining = list(expenses)
-    remaining.remove(target)
-    save_expenses(path, remaining)
+
+def delete_expense(path: Path, number: int) -> Expense:
+    """Delete the expense ``list`` shows as ``number`` and return it."""
+    expenses = load_expenses(path)
+    target = _pick_numbered(sort_expenses(expenses), number)
+
+    index = next(i for i, expense in enumerate(expenses) if expense is target)
+    del expenses[index]
+    save_expenses(path, expenses)
     return target
+
+
+def edit_expense(
+    path: Path,
+    number: int,
+    *,
+    amount: Decimal | None = None,
+    category: str | None = None,
+) -> tuple[Expense, Expense]:
+    """Change the amount and/or category of expense ``number``.
+
+    Returns ``(before, after)``. Fields left as ``None`` keep their old value
+    and the row keeps its position in the file, so numbers don't shift.
+    """
+    if amount is None and category is None:
+        raise ExpenseError("nothing to edit: pass a new amount and/or category")
+
+    expenses = load_expenses(path)
+    target = _pick_numbered(sort_expenses(expenses), number)
+
+    updated = replace(
+        target,
+        amount=target.amount if amount is None else amount,
+        category=target.category if category is None else category,
+    )
+    index = next(i for i, expense in enumerate(expenses) if expense is target)
+    expenses[index] = updated
+    save_expenses(path, expenses)
+    return target, updated
 
 
 def filter_month(expenses: Iterable[Expense], month: str | None) -> list[Expense]:

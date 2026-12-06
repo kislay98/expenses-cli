@@ -165,6 +165,99 @@ def test_delete_expense_on_missing_file_raises(tmp_path):
         storage.delete_expense(tmp_path / "nope.csv", 1)
 
 
+def test_edit_expense_changes_amount_only(tmp_path):
+    path = tmp_path / "expenses.csv"
+    expense = make_expense("2024-05-01", "4.50", category="coffee", note="latte")
+    storage.add_expense(path, expense)
+
+    before, after = storage.edit_expense(path, 1, amount=Decimal("5.00"))
+
+    assert before == expense
+    assert after == make_expense("2024-05-01", "5.00", category="coffee", note="latte")
+    assert storage.load_expenses(path) == [after]
+
+
+def test_edit_expense_changes_category_only(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense("2024-05-01", "4.50", category="coffee", note="latte"))
+
+    _, after = storage.edit_expense(path, 1, category="food")
+
+    assert after == make_expense("2024-05-01", "4.50", category="food", note="latte")
+    assert storage.load_expenses(path) == [after]
+
+
+def test_edit_expense_changes_amount_and_category(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense("2024-05-01", "4.50", category="coffee", note="latte"))
+
+    _, after = storage.edit_expense(path, 1, amount=Decimal("7.25"), category="food")
+
+    assert after == make_expense("2024-05-01", "7.25", category="food", note="latte")
+
+
+def test_edit_expense_uses_the_numbered_row_and_keeps_file_order(tmp_path):
+    path = tmp_path / "expenses.csv"
+    expenses = [
+        make_expense("2024-05-03", "3.00", category="travel"),
+        make_expense("2024-05-01", "1.00"),
+        make_expense("2024-05-02", "2.00"),
+    ]
+    for expense in expenses:
+        storage.add_expense(path, expense)
+
+    # #1 is the oldest row, which is the third line of the file.
+    before, after = storage.edit_expense(path, 1, category="food")
+
+    assert before == expenses[1]
+    assert storage.load_expenses(path) == [expenses[0], after, expenses[2]]
+    assert path.read_text().splitlines()[1:] == [
+        "2024-05-03,3.00,travel,",
+        "2024-05-01,1.00,food,",
+        "2024-05-02,2.00,coffee,",
+    ]
+
+
+def test_edit_expense_targets_one_of_two_identical_rows(tmp_path):
+    path = tmp_path / "expenses.csv"
+    twin = make_expense("2024-05-01", "1.00")
+    storage.add_expense(path, twin)
+    storage.add_expense(path, twin)
+
+    storage.edit_expense(path, 2, amount=Decimal("9.00"))
+
+    assert storage.load_expenses(path) == [twin, make_expense("2024-05-01", "9.00")]
+
+
+def test_edit_expense_without_changes_raises_and_leaves_file_alone(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense())
+    before = path.read_text()
+
+    with pytest.raises(ExpenseError, match="nothing to edit"):
+        storage.edit_expense(path, 1)
+
+    assert path.read_text() == before
+
+
+@pytest.mark.parametrize("number", [0, -1, 3])
+def test_edit_expense_rejects_numbers_out_of_range(tmp_path, number):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense(day="2024-05-01"))
+    storage.add_expense(path, make_expense(day="2024-05-02"))
+    before = path.read_text()
+
+    with pytest.raises(ExpenseError, match=f"no expense #{number}"):
+        storage.edit_expense(path, number, amount=Decimal("5.00"))
+
+    assert path.read_text() == before
+
+
+def test_edit_expense_on_missing_file_raises(tmp_path):
+    with pytest.raises(ExpenseError, match="there are no expenses"):
+        storage.edit_expense(tmp_path / "nope.csv", 1, amount=Decimal("5.00"))
+
+
 def test_load_reports_line_number_for_bad_rows(tmp_path):
     path = tmp_path / "expenses.csv"
     path.write_text(

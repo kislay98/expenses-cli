@@ -185,6 +185,148 @@ def test_delete_rejects_bad_line_numbers(csv_file, capsys, value):
     assert "invalid line number" in capsys.readouterr().err
 
 
+def test_edit_changes_amount_and_keeps_the_rest(run, csv_file):
+    run("add", "9.00", "--date", "2024-05-03", "--category", "travel")
+    run("add", "4.00", "--date", "2024-05-01", "--category", "coffee", "--note", "latte")
+
+    # #1 is the oldest expense, added second and stored on the last line.
+    code, out, err = run("edit", "1", "--amount", "4.75")
+
+    assert (code, err) == (0, "")
+    assert "Edited #1: 4.00 -> 4.75 (2024-05-01)" in out
+    assert csv_file.read_text().splitlines()[1:] == [
+        "2024-05-03,9.00,travel,",
+        "2024-05-01,4.75,coffee,latte",
+    ]
+
+
+def test_edit_changes_category(run, csv_file):
+    run("add", "4.00", "--date", "2024-05-01", "--category", "coffee", "--note", "latte")
+
+    code, out, err = run("edit", "1", "--category", "food")
+
+    assert (code, err) == (0, "")
+    assert "Edited #1: coffee -> food (2024-05-01)" in out
+    assert csv_file.read_text().splitlines()[1] == "2024-05-01,4.00,food,latte"
+
+
+def test_edit_changes_amount_and_category_together(run, csv_file):
+    run("add", "4.00", "--date", "2024-05-01", "--category", "coffee")
+
+    code, out, err = run("edit", "1", "--amount", "6.50", "--category", "Food ")
+
+    assert (code, err) == (0, "")
+    assert "Edited #1: 4.00 -> 6.50, coffee -> Food (2024-05-01)" in out
+    assert csv_file.read_text().splitlines()[1] == "2024-05-01,6.50,Food,"
+
+
+def test_edit_normalises_amount_to_cents(run, csv_file):
+    run("add", "4.00", "--date", "2024-05-01")
+
+    code, out, _ = run("edit", "1", "--amount", "3")
+
+    assert code == 0
+    assert "4.00 -> 3.00" in out
+    assert csv_file.read_text().splitlines()[1].startswith("2024-05-01,3.00,")
+
+
+def test_edit_updates_what_list_and_monthly_total_show(run):
+    run("add", "1.00", "--date", "2024-05-01", "--category", "coffee")
+    run("add", "2.00", "--date", "2024-05-02", "--category", "coffee")
+
+    run("edit", "2", "--amount", "5.00", "--category", "food")
+
+    _, out, _ = run("list")
+    assert "5.00" in out
+    assert "2 expense(s), total 6.00" in out
+    assert out.strip().splitlines()[2].split()[:4] == ["2", "2024-05-02", "5.00", "food"]
+
+    _, total_out, _ = run("monthly-total", "--month", "2024-05")
+    assert total_out.strip() == "2024-05: 6.00 (2 expense(s))"
+
+
+def test_edit_uses_numbers_from_the_full_history(run, csv_file):
+    run("add", "1.00", "--date", "2024-05-01")
+    run("add", "2.00", "--date", "2024-06-01")
+    run("add", "3.00", "--date", "2024-06-02")
+
+    # #2 is 2024-06-01 even though `list --month 2024-06` starts at it.
+    code, _, err = run("edit", "2", "--amount", "9.00")
+
+    assert (code, err) == (0, "")
+    assert csv_file.read_text().splitlines()[1:] == [
+        "2024-05-01,1.00,general,",
+        "2024-06-01,9.00,general,",
+        "2024-06-02,3.00,general,",
+    ]
+
+
+def test_edit_keeps_row_numbers_stable(run):
+    run("add", "1.00", "--date", "2024-05-01")
+    run("add", "2.00", "--date", "2024-05-02")
+
+    run("edit", "1", "--category", "food")
+
+    _, out, _ = run("list")
+    assert [line.split()[:2] for line in out.strip().splitlines()[1:3]] == [
+        ["1", "2024-05-01"],
+        ["2", "2024-05-02"],
+    ]
+
+
+def test_edit_number_out_of_range_is_an_error(run, csv_file):
+    run("add", "1.00", "--date", "2024-05-01")
+    before = csv_file.read_text()
+
+    code, out, err = run("edit", "7", "--amount", "2.00")
+
+    assert (code, out) == (2, "")
+    assert "no expense #7" in err
+    assert csv_file.read_text() == before
+
+
+def test_edit_from_empty_file_is_an_error(run):
+    code, out, err = run("edit", "1", "--amount", "2.00")
+
+    assert (code, out) == (2, "")
+    assert "no expense #1" in err
+    assert "no expenses" in err
+
+
+def test_edit_without_any_field_is_an_error(run, csv_file):
+    run("add", "1.00", "--date", "2024-05-01")
+    before = csv_file.read_text()
+
+    code, out, err = run("edit", "1")
+
+    assert (code, out) == (2, "")
+    assert "nothing to edit" in err
+    assert csv_file.read_text() == before
+
+
+def test_edit_rejects_bad_amount(run, csv_file):
+    run("add", "1.00", "--date", "2024-05-01")
+    before = csv_file.read_text()
+
+    code, out, err = run("edit", "1", "--amount", "banana")
+
+    assert (code, out) == (2, "")
+    assert "invalid amount" in err
+    assert csv_file.read_text() == before
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "two", "1.5"])
+def test_edit_rejects_bad_line_numbers(csv_file, capsys, value):
+    main(["--file", str(csv_file), "add", "1.00", "--date", "2024-05-01"])
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--file", str(csv_file), "edit", value, "--amount", "2.00"])
+
+    assert excinfo.value.code == 2
+    assert "invalid line number" in capsys.readouterr().err
+
+
 def test_monthly_total_sums_month(run):
     run("add", "1.25", "--date", "2024-05-01")
     run("add", "2.75", "--date", "2024-05-20")
