@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     add = subparsers.add_parser("add", help="record a new expense")
     add.add_argument("amount", help="amount spent, e.g. 4.50")
     add.add_argument("--date", default=None, help="date (YYYY-MM-DD), default today")
-    add.add_argument("--category", default="general", help="category, default 'general'")
+    add.add_argument("--category", default="other", help="category, default 'other'")
     add.add_argument("--note", default="", help="free-text note")
 
     list_cmd = subparsers.add_parser("list", help="list expenses, oldest first")
@@ -117,7 +117,7 @@ def _cmd_add(args: argparse.Namespace, path: Path) -> int:
     expense = Expense(
         date=storage.parse_date(args.date) if args.date else date.today(),
         amount=storage.parse_amount(args.amount),
-        category=args.category.strip() or "general",
+        category=args.category.strip() or "other",
         note=args.note.strip(),
     )
     storage.add_expense(path, expense)

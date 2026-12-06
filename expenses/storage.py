@@ -26,7 +26,7 @@ class Expense:
 
     date: date
     amount: Decimal
-    category: str = "general"
+    category: str = "other"
     note: str = ""
 
     @property
@@ -98,7 +98,7 @@ def load_expenses(path: Path) -> list[Expense]:
                     Expense(
                         date=parse_date(row["date"]),
                         amount=parse_amount(row["amount"]),
-                        category=(row["category"] or "general").strip(),
+                        category=(row["category"] or "other").strip(),
                         note=(row["note"] or "").strip(),
                     )
                 )

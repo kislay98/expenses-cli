@@ -75,7 +75,7 @@ for a redirected stream, per the usual conventions.
 `edit` needs at least one of `--amount`/`--category` and keeps everything you leave out
 (the date, the note and the row's position in the file, so numbers don't shift). The
 amount is validated like `add`'s and stored with two decimals; an empty category is an
-error rather than silently becoming `general`.
+error rather than silently becoming `other`.
 
 ### Choosing the file
 

@@ -51,14 +51,14 @@ def test_add_writes_row_and_reports_it(run, csv_file):
     assert csv_file.read_text().splitlines()[1] == "2024-05-01,4.50,coffee,latte"
 
 
-def test_add_defaults_to_today_and_general_category(run, csv_file):
+def test_add_defaults_to_today_and_other_category(run, csv_file):
     from datetime import date
 
     code, out, _ = run("add", "3")
 
     assert code == 0
     assert date.today().isoformat() in out
-    assert csv_file.read_text().splitlines()[1].endswith(",3.00,general,")
+    assert csv_file.read_text().splitlines()[1].endswith(",3.00,other,")
 
 
 def test_add_rejects_bad_amount(run):
@@ -352,9 +352,9 @@ def test_edit_uses_numbers_from_the_full_history(run, csv_file):
 
     assert (code, err) == (0, "")
     assert csv_file.read_text().splitlines()[1:] == [
-        "2024-05-01,1.00,general,",
-        "2024-06-01,9.00,general,",
-        "2024-06-02,3.00,general,",
+        "2024-05-01,1.00,other,",
+        "2024-06-01,9.00,other,",
+        "2024-06-02,3.00,other,",
     ]
 
 
