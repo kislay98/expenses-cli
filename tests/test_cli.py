@@ -1,9 +1,17 @@
 """End-to-end tests driving the CLI's argument parsing and output."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from expenses.cli import main
 from expenses.storage import ENV_FILE
+
+RED = "\x1b[31m"
+RESET = "\x1b[0m"
 
 
 @pytest.fixture
@@ -12,8 +20,12 @@ def csv_file(tmp_path):
 
 
 @pytest.fixture
-def run(csv_file, capsys):
+def run(csv_file, capsys, monkeypatch):
     """Call main() with --file wired in; return (exit code, stdout, stderr)."""
+    # Output is never a terminal here, so make sure nothing in the environment
+    # can force colours on and surprise the assertions below.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
 
     def _run(*args):
         code = main(["--file", str(csv_file), *args])
@@ -21,6 +33,14 @@ def run(csv_file, capsys):
         return code, captured.out, captured.err
 
     return _run
+
+
+@pytest.fixture
+def colour_run(run, monkeypatch):
+    """Like `run`, but pretend stdout is a terminal so colour is emitted."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    return run
 
 
 def test_add_writes_row_and_reports_it(run, csv_file):
@@ -113,6 +133,83 @@ def test_list_rejects_bad_month(run):
     code, _, err = run("list", "--month", "2024-13")
     assert code == 2
     assert "invalid month" in err
+
+
+def test_list_shows_amounts_over_100_in_red(colour_run):
+    colour_run("add", "150", "--date", "2024-05-01", "--category", "travel")
+    colour_run("add", "100", "--date", "2024-05-02", "--category", "food")
+    colour_run("add", "100.01", "--date", "2024-05-03", "--category", "food")
+
+    code, out, err = colour_run("list")
+
+    assert (code, err) == (0, "")
+    assert f"{RED}150.00" in out
+    assert f"{RED}100.01" in out  # a cent over the limit counts
+    assert f"{RED}100.00" not in out  # exactly 100 is not over 100
+
+
+def test_list_colours_total_over_100(colour_run):
+    colour_run("add", "60", "--date", "2024-05-01")
+    colour_run("add", "60", "--date", "2024-05-02")
+
+    _, out, _ = colour_run("list")
+
+    assert f"total {RED}120.00{RESET}" in out
+
+
+def test_list_does_not_colour_a_total_under_100(colour_run):
+    colour_run("add", "60", "--date", "2024-05-01")
+
+    _, out, _ = colour_run("list")
+
+    assert RED not in out
+    assert "1 expense(s), total 60.00" in out
+
+
+def test_list_is_plain_when_not_a_terminal(run):
+    run("add", "150", "--date", "2024-05-01", "--category", "travel", "--note", "flight")
+
+    _, out, _ = run("list")
+
+    assert "\x1b[" not in out
+    assert out == (
+        "#  DATE        AMOUNT  CATEGORY  NOTE\n"
+        "1  2024-05-01  150.00  travel    flight\n"
+        "1 expense(s), total 150.00\n"
+    )
+
+
+def test_redirecting_list_to_a_file_keeps_plain_output(csv_file, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"FORCE_COLOR", "NO_COLOR", "TTY_COMPATIBLE"}
+    }
+    env["PYTHONPATH"] = str(root)
+
+    def expenses(*args, **kwargs):
+        if "stdout" not in kwargs:
+            kwargs.setdefault("capture_output", True)
+            kwargs.setdefault("text", True)
+        return subprocess.run(
+            [sys.executable, "-m", "expenses", "--file", str(csv_file), *args],
+            cwd=root,
+            env=env,
+            **kwargs,
+        )
+
+    assert expenses("add", "150", "--date", "2024-05-01", "--category", "travel").returncode == 0
+
+    target = tmp_path / "list.txt"
+    with target.open("wb") as handle:
+        assert expenses("list", stdout=handle).returncode == 0
+
+    assert target.read_text() == (
+        "#  DATE        AMOUNT  CATEGORY  NOTE\n"
+        "1  2024-05-01  150.00  travel\n"
+        "1 expense(s), total 150.00\n"
+    )
 
 
 def test_delete_removes_the_numbered_row(run, csv_file):

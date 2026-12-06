@@ -9,8 +9,16 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Sequence
 
+from rich.console import Console
+from rich.text import Text
+
 from . import storage
 from .storage import Expense, ExpenseError
+
+# Amounts above this are shown in red by `list` (when writing to a terminal).
+AMOUNT_RED_ABOVE = Decimal("100")
+AMOUNT_STYLE = "red"
+HEADER_STYLE = "bold"
 
 
 def _line_number(value: str) -> int:
@@ -71,6 +79,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _row_segments(
+    cells: Sequence[str], *, red_at: int | None = None
+) -> list[tuple[str, str | None]]:
+    """Turn aligned cells into ``(text, style)`` segments separated by two spaces."""
+    segments: list[tuple[str, str | None]] = []
+    last = len(cells) - 1
+    for i, cell in enumerate(cells):
+        text = cell if i == last else f"{cell}  "
+        segments.append((text, AMOUNT_STYLE if i == red_at else None))
+    return segments
+
+
+def _print_segments(
+    console: Console,
+    segments: Sequence[tuple[str, str | None]],
+    *,
+    styled: bool,
+    style: str | None = None,
+) -> None:
+    """Print one line of ``segments`` as plain text unless colour is wanted.
+
+    Pipes and file redirection get the same plain text as before, so scripts
+    that parse `list` don't have to strip escape codes.
+    """
+    if not styled:
+        print("".join(text for text, _ in segments).rstrip())
+        return
+    line = Text(style=style)
+    for text, cell_style in segments:
+        line.append(text, style=cell_style)
+    line.rstrip()
+    console.print(line, soft_wrap=True)
+
+
 def _cmd_add(args: argparse.Namespace, path: Path) -> int:
     expense = Expense(
         date=storage.parse_date(args.date) if args.date else date.today(),
@@ -105,23 +147,35 @@ def _cmd_list(args: argparse.Namespace, path: Path) -> int:
     ]
     headers = ("#", "DATE", "AMOUNT", "CATEGORY", "NOTE")
     widths = [max(len(row[i]) for row in (*rows, headers)) for i in range(len(headers))]
+    amount_column = headers.index("AMOUNT")
 
-    def render(row: Sequence[str]) -> str:
-        cells = []
+    def cells(row: Sequence[str]) -> list[str]:
+        aligned = []
         for i, (cell, width) in enumerate(zip(row, widths)):
             if i == len(headers) - 1:
-                cells.append(cell)
+                aligned.append(cell)
             elif i == 0:
-                cells.append(f"{cell:>{width}}")
+                aligned.append(f"{cell:>{width}}")
             else:
-                cells.append(f"{cell:<{width}}")
-        return "  ".join(cells).rstrip()
+                aligned.append(f"{cell:<{width}}")
+        return aligned
 
-    print(render(headers))
-    for row in rows:
-        print(render(row))
+    # Colour only for a real terminal (and not TERM=dumb); everything else gets
+    # the plain text, unchanged from before.
+    console = Console(highlight=False)
+    styled = console.is_terminal and console.color_system is not None
+
+    _print_segments(console, _row_segments(cells(headers)), styled=styled, style=HEADER_STYLE)
+    for (_, expense), row in zip(selected, rows):
+        red_at = amount_column if expense.amount > AMOUNT_RED_ABOVE else None
+        _print_segments(console, _row_segments(cells(row), red_at=red_at), styled=styled)
+
     total = sum((expense.amount for _, expense in selected), Decimal("0.00"))
-    print(f"{len(selected)} expense(s), total {total:.2f}")
+    summary = [
+        (f"{len(selected)} expense(s), total ", None),
+        (f"{total:.2f}", AMOUNT_STYLE if total > AMOUNT_RED_ABOVE else None),
+    ]
+    _print_segments(console, summary, styled=styled)
     return 0
 
 

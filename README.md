@@ -1,6 +1,7 @@
 # expenses-cli
 
-A tiny, dependency-free CLI that tracks daily expenses in a CSV file.
+A tiny CLI that tracks daily expenses in a CSV file. The only runtime dependency is
+[rich](https://github.com/Textualize/rich), used for coloured `list` output.
 
 ## Install
 
@@ -53,6 +54,24 @@ the same numbers and you can edit or delete straight from a filtered view. Both 
 rewrite the CSV; a number outside the current range is an error and leaves the file
 untouched.
 
+### Colour
+
+On a terminal, `list` highlights the header and shows any amount over 100 — and the
+total, when it is over 100 too — in red:
+
+```
+#  DATE        AMOUNT  CATEGORY  NOTE
+1  2024-05-01  4.50    coffee    latte
+2  2024-05-14  150.00  travel    flight
+2 expense(s), total 154.50
+```
+
+The rule is "over 100", so 100.00 stays plain and 100.01 is red. Output is only coloured
+for a terminal: redirecting or piping it (`expenses list > report.txt`,
+`expenses list | grep travel`) writes exactly the same plain text as before, with no
+escape codes to strip. `NO_COLOR` turns the colours off and `FORCE_COLOR` turns them on
+for a redirected stream, per the usual conventions.
+
 `edit` needs at least one of `--amount`/`--category` and keeps everything you leave out
 (the date, the note and the row's position in the file, so numbers don't shift). The
 amount is validated like `add`'s and stored with two decimals; an empty category is an
@@ -93,4 +112,5 @@ pytest
 ```
 
 `tests/test_storage.py` covers CSV round-trips, validation, editing and deletion;
-`tests/test_cli.py` drives `main()` end to end with a temporary CSV file.
+`tests/test_cli.py` drives `main()` end to end with a temporary CSV file, including the
+coloured-terminal versus plain-pipe output split.
