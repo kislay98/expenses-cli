@@ -6,7 +6,7 @@ import csv
 import os
 import tempfile
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -14,6 +14,38 @@ from typing import Iterable, Sequence
 FIELDS = ("date", "amount", "category", "note")
 DEFAULT_FILE = "expenses.csv"
 ENV_FILE = "EXPENSES_FILE"
+
+# Column names commonly used by bank statements. Matching is case-insensitive
+# and ignores extra whitespace, so "Txn Date" and "txn  date" both work.
+STATEMENT_DATE_COLUMNS = (
+    "date",
+    "txn date",
+    "transaction date",
+    "posted date",
+    "post date",
+    "value date",
+    "booking date",
+)
+STATEMENT_AMOUNT_COLUMNS = (
+    "debit",
+    "debit amount",
+    "withdrawal",
+    "withdrawals",
+    "paid out",
+    "money out",
+    "transaction amount",
+    "amount",
+)
+STATEMENT_DESCRIPTION_COLUMNS = (
+    "description",
+    "transaction description",
+    "memo",
+    "narrative",
+    "details",
+    "payee",
+    "note",
+)
+STATEMENT_CATEGORY_COLUMNS = ("category", "expense category")
 
 
 class ExpenseError(Exception):
@@ -41,6 +73,15 @@ class Expense:
             "category": self.category,
             "note": self.note,
         }
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    """What one bank-statement import did."""
+
+    imported: list[Expense]
+    duplicates: int = 0
+    ignored: int = 0
 
 
 def parse_date(value: str) -> date:
@@ -99,7 +140,7 @@ def load_expenses(path: Path) -> list[Expense]:
                         date=parse_date(row["date"]),
                         amount=parse_amount(row["amount"]),
                         category=(row["category"] or "other").strip(),
-                        note=(row["note"] or "").strip(),
+                        note=row["note"] or "",
                     )
                 )
             except (ExpenseError, KeyError, AttributeError) as exc:
@@ -142,6 +183,178 @@ def save_expenses(path: Path, expenses: Sequence[Expense]) -> None:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
         raise
+
+
+def _normalise_header(value: str) -> str:
+    return " ".join(value.strip().casefold().split())
+
+
+def _statement_column(
+    fieldnames: Sequence[str],
+    aliases: Sequence[str],
+    explicit: str | None,
+    kind: str,
+    *,
+    required: bool,
+) -> str | None:
+    """Find the statement column for one of our fields."""
+    available = {
+        _normalise_header(name): name for name in fieldnames if name is not None
+    }
+    if explicit is not None:
+        found = available.get(_normalise_header(explicit))
+        if found is None:
+            names = ", ".join(repr(name) for name in fieldnames) or "nothing"
+            raise ExpenseError(
+                f"{kind} column {explicit!r} not found in statement header ({names})"
+            )
+        return found
+
+    for alias in aliases:
+        found = available.get(alias)
+        if found is not None:
+            return found
+
+    if required:
+        tried = ", ".join(repr(alias) for alias in aliases)
+        raise ExpenseError(
+            f"statement has no {kind} column (looked for {tried}); "
+            f"pass --{kind}-column NAME"
+        )
+    return None
+
+
+def _parse_statement_amount(value: str) -> Decimal | None:
+    """Parse an amount from a statement, or return None for non-expense rows.
+
+    Blank, zero and negative amounts are money coming in (or a credit card
+    payment), so they are ignored rather than imported as expenses. Currency
+    symbols, thousands separators and accounting-style parentheses work.
+    """
+    text = value.strip()
+    if not text:
+        return None
+
+    negative = len(text) >= 2 and text.startswith("(") and text.endswith(")")
+    if negative:
+        text = text[1:-1]
+    for symbol in ("$", "£", "€", "¥"):
+        text = text.replace(symbol, "")
+    text = text.replace(",", "").replace(" ", "").strip()
+    if not text:
+        raise ExpenseError(f"invalid amount {value!r}")
+    if negative:
+        text = f"-{text}"
+
+    try:
+        amount = Decimal(text)
+    except (InvalidOperation, ValueError) as exc:
+        raise ExpenseError(f"invalid amount {value!r}") from exc
+    if not amount.is_finite():
+        raise ExpenseError(f"invalid amount {value!r}")
+    if amount <= 0:
+        return None
+    return amount.quantize(Decimal("0.01"))
+
+
+def _parse_statement_date(value: str, date_format: str | None) -> date:
+    text = value.strip()
+    if not text:
+        raise ExpenseError("missing date")
+    if date_format is None:
+        return parse_date(text)
+    try:
+        return datetime.strptime(text, date_format).date()
+    except ValueError as exc:
+        raise ExpenseError(
+            f"invalid date {value!r} for format {date_format!r}"
+        ) from exc
+
+
+def import_expenses(
+    path: Path,
+    source: Path,
+    *,
+    date_column: str | None = None,
+    amount_column: str | None = None,
+    description_column: str | None = None,
+    category_column: str | None = None,
+    date_format: str | None = None,
+) -> ImportResult:
+    """Import expenses from a bank statement CSV into ``path``.
+
+    Columns are matched by common bank-statement names, or explicitly by the
+    ``*_column`` arguments. A row is a duplicate when its date, amount and
+    description match an existing expense or an earlier row in the statement;
+    category is ignored so re-importing after re-categorising still skips it.
+    Rows with no positive amount are counted as ignored. Nothing is written
+    unless every expense row parses successfully.
+    """
+    existing = load_expenses(path)
+    seen = {(expense.date, expense.amount, expense.note) for expense in existing}
+    imported: list[Expense] = []
+    duplicates = 0
+    ignored = 0
+
+    with source.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = reader.fieldnames
+        if not fieldnames:
+            raise ExpenseError(f"{source}: expected a header row")
+
+        date_name = _statement_column(
+            fieldnames, STATEMENT_DATE_COLUMNS, date_column, "date", required=True
+        )
+        amount_name = _statement_column(
+            fieldnames, STATEMENT_AMOUNT_COLUMNS, amount_column, "amount", required=True
+        )
+        description_name = _statement_column(
+            fieldnames,
+            STATEMENT_DESCRIPTION_COLUMNS,
+            description_column,
+            "description",
+            required=False,
+        )
+        category_name = _statement_column(
+            fieldnames,
+            STATEMENT_CATEGORY_COLUMNS,
+            category_column,
+            "category",
+            required=False,
+        )
+
+        for row_number, row in enumerate(reader, start=2):
+            try:
+                amount = _parse_statement_amount(row.get(amount_name) or "")
+                if amount is None:
+                    ignored += 1
+                    continue
+                expense_date = _parse_statement_date(
+                    row.get(date_name) or "", date_format
+                )
+                note = (row.get(description_name) or "") if description_name else ""
+                category = (
+                    (row.get(category_name) or "").strip() if category_name else ""
+                )
+                expense = Expense(
+                    date=expense_date,
+                    amount=amount,
+                    category=category or "other",
+                    note=note,
+                )
+            except ExpenseError as exc:
+                raise ExpenseError(f"{source}:{row_number}: {exc}") from exc
+
+            key = (expense.date, expense.amount, expense.note)
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            imported.append(expense)
+
+    if imported:
+        save_expenses(path, [*existing, *imported])
+    return ImportResult(imported=imported, duplicates=duplicates, ignored=ignored)
 
 
 def numbered_expenses(expenses: Iterable[Expense]) -> list[tuple[int, Expense]]:

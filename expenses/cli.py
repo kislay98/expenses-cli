@@ -50,6 +50,36 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--category", default="other", help="category, default 'other'")
     add.add_argument("--note", default="", help="free-text note")
 
+    import_cmd = subparsers.add_parser(
+        "import", help="import expenses from a bank statement CSV"
+    )
+    import_cmd.add_argument("source", metavar="PATH", help="bank statement CSV to read")
+    import_cmd.add_argument(
+        "--date-column",
+        default=None,
+        help="date column name (default: common names such as 'Txn Date')",
+    )
+    import_cmd.add_argument(
+        "--amount-column",
+        default=None,
+        help="amount column name (default: common names such as 'Debit')",
+    )
+    import_cmd.add_argument(
+        "--description-column",
+        default=None,
+        help="description column name (default: common names such as 'Description')",
+    )
+    import_cmd.add_argument(
+        "--category-column",
+        default=None,
+        help="optional category column name",
+    )
+    import_cmd.add_argument(
+        "--date-format",
+        default=None,
+        help="strptime format for dates, e.g. %%m/%%d/%%Y (default: YYYY-MM-DD)",
+    )
+
     list_cmd = subparsers.add_parser("list", help="list expenses, oldest first")
     list_cmd.add_argument("--month", default=None, help="only show YYYY-MM")
 
@@ -118,7 +148,7 @@ def _cmd_add(args: argparse.Namespace, path: Path) -> int:
         date=storage.parse_date(args.date) if args.date else date.today(),
         amount=storage.parse_amount(args.amount),
         category=args.category.strip() or "other",
-        note=args.note.strip(),
+        note=args.note,
     )
     storage.add_expense(path, expense)
     print(f"Added {expense.amount:.2f} on {expense.date.isoformat()} ({expense.category})")
@@ -179,6 +209,29 @@ def _cmd_list(args: argparse.Namespace, path: Path) -> int:
     return 0
 
 
+def _cmd_import(args: argparse.Namespace, path: Path) -> int:
+    result = storage.import_expenses(
+        path,
+        Path(args.source).expanduser(),
+        date_column=args.date_column,
+        amount_column=args.amount_column,
+        description_column=args.description_column,
+        category_column=args.category_column,
+        date_format=args.date_format,
+    )
+
+    summary = f"Imported {len(result.imported)} expense(s)"
+    details = []
+    if result.duplicates:
+        details.append(f"skipped {result.duplicates} duplicate(s)")
+    if result.ignored:
+        details.append(f"ignored {result.ignored} row(s) with no positive amount")
+    if details:
+        summary = f"{summary}, {', '.join(details)}"
+    print(summary)
+    return 0
+
+
 def _cmd_delete(args: argparse.Namespace, path: Path) -> int:
     expense = storage.delete_expense(path, args.number)
     print(
@@ -219,6 +272,7 @@ def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
 
 COMMANDS = {
     "add": _cmd_add,
+    "import": _cmd_import,
     "list": _cmd_list,
     "delete": _cmd_delete,
     "edit": _cmd_edit,

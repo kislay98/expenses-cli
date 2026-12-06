@@ -21,6 +21,7 @@ expenses list --month 2024-05
 expenses edit 3 --amount 5.25                             # change row #3 from `list`
 expenses edit 3 --category food                           # ...or only its category
 expenses delete 3                                         # remove row #3 from `list`
+expenses import statement.csv                             # import a bank statement
 expenses monthly-total --month 2024-05                    # defaults to the current month
 ```
 
@@ -53,6 +54,40 @@ The numbers always come from the full history, so `list --month 2024-05` keeps s
 the same numbers and you can edit or delete straight from a filtered view. Both commands
 rewrite the CSV; a number outside the current range is an error and leaves the file
 untouched.
+
+### Importing bank statements
+
+`import` reads a bank statement CSV and appends its rows to your expense file:
+
+```sh
+expenses import statement.csv
+# Imported 2 expense(s), skipped 1 duplicate(s)
+```
+
+It recognises common statement column names without configuration — for example
+`Txn Date`/`Transaction Date`, `Debit`/`Amount`/`Withdrawal`, and
+`Description`/`Memo`/`Narrative` — and maps them to our `date`, `amount` and `note`
+fields. Categories are taken from a `Category` column when present, otherwise the row
+gets `other`. Use the column flags when your bank uses different headings, and
+`--date-format` for non-ISO dates:
+
+```sh
+expenses import statement.csv \
+  --date-column "When" --amount-column "Value" \
+  --description-column "What" --category-column "Kind" \
+  --date-format "%m/%d/%Y"
+```
+
+Amounts may include currency symbols, thousands commas or accounting parentheses.
+Blank, zero and negative amounts (credits or card payments) are ignored and counted in
+the summary.
+
+Duplicates are skipped: a row counts as a duplicate when its date, amount and
+description match an existing expense or an earlier row in the same statement.
+Category is deliberately ignored, so importing the same statement again after
+re-categorising rows still imports nothing. Parsing is all-or-nothing — if any expense
+row has a bad date or amount, the command reports the file and row number and leaves
+the expense file unchanged.
 
 ### Colour
 
@@ -95,6 +130,23 @@ date,amount,category,note
 
 Dates are `YYYY-MM-DD`, amounts are positive with two decimals, and money is summed
 with `Decimal` so totals don't drift like floats do.
+
+The file is read and written with Python's `csv` module using its default `excel`
+dialect, so ordinary comma-separated rows stay readable. A note (or category) that
+contains a comma, a double quote or a line break is quoted automatically, and any
+double quote inside it is written twice, as the CSV format requires. Notes are stored
+verbatim, including leading/trailing spaces and line breaks:
+
+```csv
+date,amount,category,note
+2024-05-01,4.50,coffee,"latte, extra hot"
+2024-05-02,9.00,food,"he said ""thanks"""
+2024-05-03,3.00,other,"line one
+line two"
+```
+
+Files are opened with `newline=""` so the `csv` module does its own newline handling;
+this keeps `\n`, `\r\n` and `\r` inside quoted fields intact on every platform.
 
 ### Exit codes
 

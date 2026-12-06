@@ -13,6 +13,19 @@ def make_expense(day="2024-05-01", amount="4.50", category="coffee", note=""):
     return Expense(date=date.fromisoformat(day), amount=Decimal(amount), category=category, note=note)
 
 
+SPECIAL_NOTES = [
+    "a,b",
+    'he said "hi"',
+    "line one\nline two",
+    "line one\r\nline two",
+    'comma, quote " and\nnewline',
+    "  padded  ",
+    "trailing newline\n",
+    "\nleading newline",
+    "a\rb",
+]
+
+
 def test_load_missing_file_returns_empty(tmp_path):
     assert storage.load_expenses(tmp_path / "nope.csv") == []
 
@@ -25,6 +38,71 @@ def test_add_then_load_roundtrip(tmp_path):
 
     assert storage.load_expenses(path) == [expense]
     assert path.read_text().splitlines()[0] == "date,amount,category,note"
+
+
+@pytest.mark.parametrize("note", SPECIAL_NOTES)
+def test_add_roundtrips_notes_with_csv_special_characters(tmp_path, note):
+    path = tmp_path / "expenses.csv"
+    expense = make_expense(note=note)
+
+    storage.add_expense(path, expense)
+
+    assert storage.load_expenses(path) == [expense]
+
+
+@pytest.mark.parametrize("note", SPECIAL_NOTES)
+def test_save_roundtrips_notes_with_csv_special_characters(tmp_path, note):
+    path = tmp_path / "expenses.csv"
+    expenses = [make_expense(note=note)]
+
+    storage.save_expenses(path, expenses)
+
+    assert storage.load_expenses(path) == expenses
+
+
+def test_special_notes_are_quoted_and_quotes_doubled(tmp_path):
+    path = tmp_path / "expenses.csv"
+
+    storage.add_expense(path, make_expense(note='a,b "c"\nd'))
+
+    # csv's default excel dialect quotes the field and writes an embedded quote
+    # as two quotes. The embedded newline is kept as-is; the writer's own CRLF
+    # record terminator follows the closing quote.
+    assert b'2024-05-01,4.50,coffee,"a,b ""c""\nd"\r\n' in path.read_bytes()
+    assert storage.load_expenses(path)[0].note == 'a,b "c"\nd'
+
+
+def test_load_reads_externally_quoted_fields_and_newlines(tmp_path):
+    path = tmp_path / "expenses.csv"
+    path.write_bytes(
+        b"date,amount,category,note\r\n"
+        b'2024-05-01,4.50,coffee,"a,b"\r\n'
+        b'2024-05-02,5.00,coffee,"say ""hi"""\r\n'
+        b'2024-05-03,6.00,coffee,"line one\r\nline two"\r\n'
+        b"2024-05-04,7.00,coffee,plain\r\n"
+    )
+
+    notes = [expense.note for expense in storage.load_expenses(path)]
+
+    assert notes == ["a,b", 'say "hi"', "line one\r\nline two", "plain"]
+
+
+def test_edit_and_delete_keep_special_notes_intact(tmp_path):
+    path = tmp_path / "expenses.csv"
+    first = make_expense("2024-05-01", "1.00", note="line one\nline two")
+    second = make_expense("2024-05-02", "2.00", note='a,"b"')
+    storage.add_expense(path, first)
+    storage.add_expense(path, second)
+
+    _, edited = storage.edit_expense(path, 1, amount=Decimal("9.00"))
+
+    assert edited.note == first.note
+    assert storage.load_expenses(path) == [edited, second]
+
+    removed = storage.delete_expense(path, 2)
+
+    assert removed == second
+    assert storage.load_expenses(path) == [edited]
 
 
 def test_header_written_only_once(tmp_path):
@@ -309,3 +387,146 @@ def test_resolve_path_prefers_flag_then_env_then_default(tmp_path, monkeypatch):
     assert storage.resolve_path(None) == storage.Path("/tmp/from-env.csv")
     monkeypatch.delenv(storage.ENV_FILE)
     assert storage.resolve_path(None) == storage.Path(storage.DEFAULT_FILE)
+
+
+def test_import_expenses_maps_bank_statement_columns(tmp_path):
+    path = tmp_path / "expenses.csv"
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-01,4.50,COFFEE SHOP\n"
+        "2024-05-02,12.00,GROCERY STORE\n"
+    )
+
+    result = storage.import_expenses(path, source)
+
+    assert result == storage.ImportResult(
+        imported=[
+            make_expense("2024-05-01", "4.50", category="other", note="COFFEE SHOP"),
+            make_expense("2024-05-02", "12.00", category="other", note="GROCERY STORE"),
+        ]
+    )
+    assert storage.load_expenses(path) == result.imported
+
+
+def test_import_expenses_honours_explicit_columns_and_date_format(tmp_path):
+    path = tmp_path / "expenses.csv"
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "When,Value,What,Kind\n"
+        "05/01/2024,4.50,Latte,Coffee\n"
+    )
+
+    result = storage.import_expenses(
+        path,
+        source,
+        date_column="When",
+        amount_column="Value",
+        description_column="What",
+        category_column="Kind",
+        date_format="%m/%d/%Y",
+    )
+
+    assert result.imported == [
+        make_expense("2024-05-01", "4.50", category="Coffee", note="Latte")
+    ]
+
+
+def test_import_expenses_accepts_currency_and_ignores_non_expenses(tmp_path):
+    path = tmp_path / "expenses.csv"
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "Txn Date,Debit,Description\n"
+        '2024-05-01,"$1,234.56",BIG PURCHASE\n'
+        "2024-05-02,(9.00),REFUND\n"
+        "2024-05-03,,CARD PAYMENT\n"
+        "2024-05-04,0.00,ZERO\n"
+    )
+
+    result = storage.import_expenses(path, source)
+
+    assert result.imported == [
+        make_expense("2024-05-01", "1234.56", category="other", note="BIG PURCHASE")
+    ]
+    assert result.ignored == 3
+    assert result.duplicates == 0
+
+
+def test_import_expenses_skips_existing_and_repeated_duplicates(tmp_path):
+    path = tmp_path / "expenses.csv"
+    existing = make_expense(
+        "2024-05-01", "4.50", category="coffee", note="COFFEE SHOP"
+    )
+    storage.add_expense(path, existing)
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "Txn Date,Debit,Description,Category\n"
+        "2024-05-01,4.50,COFFEE SHOP,food\n"
+        "2024-05-02,2.00,SAME SHOP,other\n"
+        "2024-05-02,2.00,SAME SHOP,other\n"
+    )
+
+    first = storage.import_expenses(path, source)
+
+    # The existing row matches on date/amount/description despite its category;
+    # the second and third rows are duplicates of each other.
+    assert first.duplicates == 2
+    assert first.imported == [
+        make_expense("2024-05-02", "2.00", category="other", note="SAME SHOP")
+    ]
+    assert storage.load_expenses(path) == [existing, *first.imported]
+
+    second = storage.import_expenses(path, source)
+
+    assert second.imported == []
+    assert second.duplicates == 3
+    assert storage.load_expenses(path) == [existing, *first.imported]
+
+
+def test_import_expenses_reads_quoted_descriptions(tmp_path):
+    path = tmp_path / "expenses.csv"
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "Txn Date,Debit,Description\n"
+        '2024-05-01,4.50,"lunch, ""the big one""\n'
+        'with tea"\n'
+    )
+
+    result = storage.import_expenses(path, source)
+
+    assert result.imported[0].note == 'lunch, "the big one"\nwith tea'
+
+
+def test_import_expenses_is_atomic_when_a_row_is_bad(tmp_path):
+    path = tmp_path / "expenses.csv"
+    storage.add_expense(path, make_expense())
+    before = path.read_text()
+    source = tmp_path / "bank.csv"
+    source.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-02,2.00,OK\n"
+        "2024-05-03,not-money,BAD\n"
+    )
+
+    with pytest.raises(ExpenseError, match=r"bank\.csv:3: invalid amount"):
+        storage.import_expenses(path, source)
+
+    assert path.read_text() == before
+
+
+def test_import_expenses_rejects_missing_required_column(tmp_path):
+    source = tmp_path / "bank.csv"
+    source.write_text("Txn Date,Description\n2024-05-01,LATTE\n")
+
+    with pytest.raises(ExpenseError, match="no amount column"):
+        storage.import_expenses(tmp_path / "expenses.csv", source)
+
+
+def test_import_expenses_rejects_unknown_explicit_column(tmp_path):
+    source = tmp_path / "bank.csv"
+    source.write_text("Txn Date,Debit,Description\n2024-05-01,4.50,LATTE\n")
+
+    with pytest.raises(ExpenseError, match="amount column 'Value' not found"):
+        storage.import_expenses(
+            tmp_path / "expenses.csv", source, amount_column="Value"
+        )

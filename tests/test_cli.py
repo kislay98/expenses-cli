@@ -3,10 +3,13 @@
 import os
 import subprocess
 import sys
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from expenses import storage
 from expenses.cli import main
 from expenses.storage import ENV_FILE
 
@@ -59,6 +62,28 @@ def test_add_defaults_to_today_and_other_category(run, csv_file):
     assert code == 0
     assert date.today().isoformat() in out
     assert csv_file.read_text().splitlines()[1].endswith(",3.00,other,")
+
+
+def test_add_roundtrips_note_with_commas_quotes_and_newlines(run, csv_file):
+    note = 'lunch, "the big one"\nwith tea'
+
+    code, _, err = run(
+        "add", "7.50", "--date", "2024-05-01", "--category", "food", "--note", note
+    )
+
+    assert (code, err) == (0, "")
+    assert storage.load_expenses(csv_file)[0].note == note
+
+
+def test_add_preserves_note_whitespace_and_trailing_newline(run, csv_file):
+    note = "  line one\nline two\n"
+
+    code, _, err = run(
+        "add", "7.50", "--date", "2024-05-01", "--category", "food", "--note", note
+    )
+
+    assert (code, err) == (0, "")
+    assert storage.load_expenses(csv_file)[0].note == note
 
 
 def test_add_rejects_bad_amount(run):
@@ -127,6 +152,39 @@ def test_list_keeps_numbers_stable_when_filtered_by_month(run):
     assert code == 0
     assert "2024-06-01" not in after
     assert "2024-06-02" in after
+
+
+def test_delete_from_a_month_filtered_list_removes_the_selected_row(run):
+    run("add", "1.00", "--date", "2024-05-01")
+    run("add", "2.00", "--date", "2024-06-01", "--category", "food")
+    run("add", "3.00", "--date", "2024-06-02", "--category", "food")
+    run("add", "4.00", "--date", "2024-07-01")
+
+    _, filtered, _ = run("list", "--month", "2024-06")
+    june_rows = filtered.strip().splitlines()[1:-1]
+    target = next(line for line in june_rows if "2024-06-02" in line)
+    number = target.split()[0]
+
+    # The filtered view shows #3, so deleting "3" must remove that June row,
+    # not the third row of the filtered listing.
+    assert number == "3"
+    code, out, err = run("delete", number)
+
+    assert (code, err) == (0, "")
+    assert "Deleted #3: 3.00 on 2024-06-02 (food)" in out
+
+    _, june_after, _ = run("list", "--month", "2024-06")
+    assert [line.split()[:3] for line in june_after.strip().splitlines()[1:-1]] == [
+        ["2", "2024-06-01", "2.00"]
+    ]
+    assert "1 expense(s), total 2.00" in june_after
+
+    _, full_after, _ = run("list")
+    assert [line.split()[:3] for line in full_after.strip().splitlines()[1:-1]] == [
+        ["1", "2024-05-01", "1.00"],
+        ["2", "2024-06-01", "2.00"],
+        ["3", "2024-07-01", "4.00"],
+    ]
 
 
 def test_list_rejects_bad_month(run):
@@ -475,3 +533,119 @@ def test_malformed_csv_surfaces_error(tmp_path, capsys):
 
     assert code == 2
     assert "invalid amount" in err
+
+
+def test_import_maps_bank_columns_and_reports_imported_rows(run, csv_file, tmp_path):
+    statement = tmp_path / "bank.csv"
+    statement.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-01,4.50,COFFEE SHOP\n"
+        "2024-05-02,12.00,GROCERY STORE\n"
+    )
+
+    code, out, err = run("import", str(statement))
+
+    assert (code, err) == (0, "")
+    assert out.strip() == "Imported 2 expense(s)"
+    assert [
+        (expense.date.isoformat(), f"{expense.amount:.2f}", expense.category, expense.note)
+        for expense in storage.load_expenses(csv_file)
+    ] == [
+        ("2024-05-01", "4.50", "other", "COFFEE SHOP"),
+        ("2024-05-02", "12.00", "other", "GROCERY STORE"),
+    ]
+
+
+def test_import_twice_skips_duplicates(run, csv_file, tmp_path):
+    statement = tmp_path / "bank.csv"
+    statement.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-01,4.50,COFFEE SHOP\n"
+        "2024-05-02,12.00,GROCERY STORE\n"
+    )
+
+    run("import", str(statement))
+    code, out, err = run("import", str(statement))
+
+    assert (code, err) == (0, "")
+    assert out.strip() == "Imported 0 expense(s), skipped 2 duplicate(s)"
+    assert len(storage.load_expenses(csv_file)) == 2
+
+
+def test_import_reports_ignored_non_expense_rows(run, csv_file, tmp_path):
+    statement = tmp_path / "bank.csv"
+    statement.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-01,4.50,COFFEE SHOP\n"
+        "2024-05-02,,CARD PAYMENT\n"
+    )
+
+    code, out, err = run("import", str(statement))
+
+    assert (code, err) == (0, "")
+    assert out.strip() == (
+        "Imported 1 expense(s), ignored 1 row(s) with no positive amount"
+    )
+    assert [expense.note for expense in storage.load_expenses(csv_file)] == [
+        "COFFEE SHOP"
+    ]
+
+
+def test_import_honours_custom_columns_and_date_format(run, csv_file, tmp_path):
+    statement = tmp_path / "bank.csv"
+    statement.write_text("When,Value,What,Kind\n05/01/2024,4.50,Latte,Coffee\n")
+
+    code, out, err = run(
+        "import",
+        str(statement),
+        "--date-column",
+        "When",
+        "--amount-column",
+        "Value",
+        "--description-column",
+        "What",
+        "--category-column",
+        "Kind",
+        "--date-format",
+        "%m/%d/%Y",
+    )
+
+    assert (code, err) == (0, "")
+    assert out.strip() == "Imported 1 expense(s)"
+    assert storage.load_expenses(csv_file) == [
+        storage.Expense(
+            date=date(2024, 5, 1),
+            amount=Decimal("4.50"),
+            category="Coffee",
+            note="Latte",
+        )
+    ]
+
+
+def test_import_bad_row_leaves_existing_file_unchanged(run, csv_file, tmp_path):
+    run("add", "1.00", "--date", "2024-05-01")
+    before = csv_file.read_text()
+    statement = tmp_path / "bank.csv"
+    statement.write_text(
+        "Txn Date,Debit,Description\n"
+        "2024-05-02,2.00,OK\n"
+        "2024-05-03,not-money,BAD\n"
+    )
+
+    code, out, err = run("import", str(statement))
+
+    assert code == 2
+    assert out == ""
+    assert "bank.csv:3: invalid amount" in err
+    assert csv_file.read_text() == before
+
+
+def test_import_missing_required_column_is_an_error(run, csv_file, tmp_path):
+    statement = tmp_path / "bank.csv"
+    statement.write_text("Txn Date,Description\n2024-05-01,LATTE\n")
+
+    code, _, err = run("import", str(statement))
+
+    assert code == 2
+    assert "no amount column" in err
+    assert not csv_file.exists()
