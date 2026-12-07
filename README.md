@@ -1,7 +1,8 @@
 # expenses-cli
 
-A tiny CLI that tracks daily expenses in a CSV file. The only runtime dependency is
-[rich](https://github.com/Textualize/rich), used for coloured `list` output.
+A tiny CLI that tracks daily expenses in a CSV file. Runtime dependencies are
+[rich](https://github.com/Textualize/rich), used for coloured `list` output, and
+[openpyxl](https://openpyxl.readthedocs.io/), used by `export`.
 
 ## Install
 
@@ -22,6 +23,8 @@ expenses edit 3 --amount 5.25                             # change row #3 from `
 expenses edit 3 --category food                           # ...or only its category
 expenses delete 3                                         # remove row #3 from `list`
 expenses import statement.csv                             # import a bank statement
+expenses export report.xlsx                               # write an Excel workbook
+expenses export may.xlsx --month 2024-05                  # ...for one month
 expenses monthly-total --month 2024-05                    # defaults to the current month
 ```
 
@@ -88,6 +91,27 @@ Category is deliberately ignored, so importing the same statement again after
 re-categorising rows still imports nothing. Parsing is all-or-nothing — if any expense
 row has a bad date or amount, the command reports the file and row number and leaves
 the expense file unchanged.
+
+### Exporting to Excel
+
+`export` writes the expenses to an `.xlsx` workbook using
+[openpyxl](https://openpyxl.readthedocs.io/):
+
+```sh
+expenses export report.xlsx
+# Exported 12 expense(s) to report.xlsx
+
+expenses export may.xlsx --month 2024-05
+# Exported 2 expense(s) for 2024-05 to may.xlsx
+```
+
+The workbook has one sheet named `Expenses` with `Date`, `Amount`, `Category` and
+`Note` columns, ordered oldest first. Dates are real Excel dates formatted as
+`yyyy-mm-dd`, amounts are numbers formatted with two decimals, and notes are kept
+verbatim. The header is bold, the header row stays visible while scrolling, and an
+autofilter is added when there are rows. `--month` limits the export to one `YYYY-MM`
+without changing the CSV. Exporting an empty history still creates the workbook with
+just the header row, and the destination's parent directories are created if needed.
 
 ### Colour
 
@@ -165,4 +189,5 @@ pytest
 
 `tests/test_storage.py` covers CSV round-trips, validation, editing and deletion;
 `tests/test_cli.py` drives `main()` end to end with a temporary CSV file, including the
-coloured-terminal versus plain-pipe output split.
+coloured-terminal versus plain-pipe output split; `tests/test_export.py` checks the
+Excel workbook's headers, cell types and month filtering.

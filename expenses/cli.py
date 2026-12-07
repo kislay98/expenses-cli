@@ -83,6 +83,16 @@ def build_parser() -> argparse.ArgumentParser:
     list_cmd = subparsers.add_parser("list", help="list expenses, oldest first")
     list_cmd.add_argument("--month", default=None, help="only show YYYY-MM")
 
+    export_cmd = subparsers.add_parser(
+        "export", help="export expenses to an Excel .xlsx file"
+    )
+    export_cmd.add_argument(
+        "destination", metavar="PATH", help="output Excel file, e.g. expenses.xlsx"
+    )
+    export_cmd.add_argument(
+        "--month", default=None, help="only export YYYY-MM"
+    )
+
     delete = subparsers.add_parser("delete", help="remove the expense with the given line number")
     delete.add_argument(
         "number",
@@ -209,6 +219,15 @@ def _cmd_list(args: argparse.Namespace, path: Path) -> int:
     return 0
 
 
+def _cmd_export(args: argparse.Namespace, path: Path) -> int:
+    month = storage.parse_month(args.month) if args.month else None
+    destination = Path(args.destination).expanduser()
+    count = storage.export_expenses(path, destination, month=month)
+    scope = f" for {month}" if month else ""
+    print(f"Exported {count} expense(s){scope} to {destination}")
+    return 0
+
+
 def _cmd_import(args: argparse.Namespace, path: Path) -> int:
     result = storage.import_expenses(
         path,
@@ -272,6 +291,7 @@ def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
 
 COMMANDS = {
     "add": _cmd_add,
+    "export": _cmd_export,
     "import": _cmd_import,
     "list": _cmd_list,
     "delete": _cmd_delete,

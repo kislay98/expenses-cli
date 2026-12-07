@@ -11,9 +11,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+
 FIELDS = ("date", "amount", "category", "note")
 DEFAULT_FILE = "expenses.csv"
 ENV_FILE = "EXPENSES_FILE"
+EXPORT_SHEET = "Expenses"
+EXPORT_HEADERS = ("Date", "Amount", "Category", "Note")
 
 # Column names commonly used by bank statements. Matching is case-insensitive
 # and ignores extra whitespace, so "Txn Date" and "txn  date" both work.
@@ -183,6 +188,70 @@ def save_expenses(path: Path, expenses: Sequence[Expense]) -> None:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
         raise
+
+
+def _save_workbook(workbook: Workbook, destination: Path) -> None:
+    """Write ``workbook`` to ``destination`` via a temporary file."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle_fd, temp_name = tempfile.mkstemp(
+        dir=str(destination.parent), prefix=f"{destination.name}.", suffix=".xlsx"
+    )
+    os.close(handle_fd)
+    try:
+        workbook.save(temp_name)
+        if destination.exists():
+            # Keep the original permissions instead of mkstemp's 0600.
+            os.chmod(temp_name, destination.stat().st_mode & 0o777)
+        os.replace(temp_name, destination)
+    except BaseException:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+        raise
+
+
+def export_expenses(
+    path: Path, destination: Path, *, month: str | None = None
+) -> int:
+    """Write expenses from ``path`` to an Excel ``.xlsx`` workbook.
+
+    Rows are ordered oldest first, like ``list``. ``month`` (``YYYY-MM``)
+    limits the export to one month. Returns the number of exported expenses.
+    The sheet has a header row, dates as real Excel dates, numeric amounts
+    displayed with two decimals, and the category and note text.
+    """
+    expenses = sort_expenses(filter_month(load_expenses(path), month))
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = EXPORT_SHEET
+    sheet.append(EXPORT_HEADERS)
+
+    header_fill = PatternFill("solid", fgColor="D9E1F2")
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+        cell.fill = header_fill
+
+    for expense in expenses:
+        sheet.append(
+            [
+                expense.date,
+                float(expense.amount),
+                expense.category,
+                expense.note,
+            ]
+        )
+        row = sheet.max_row
+        sheet.cell(row=row, column=1).number_format = "yyyy-mm-dd"
+        sheet.cell(row=row, column=2).number_format = "0.00"
+
+    for column, width in {"A": 12, "B": 12, "C": 16, "D": 50}.items():
+        sheet.column_dimensions[column].width = width
+    sheet.freeze_panes = "A2"
+    if expenses:
+        sheet.auto_filter.ref = sheet.dimensions
+
+    _save_workbook(workbook, destination)
+    return len(expenses)
 
 
 def _normalise_header(value: str) -> str:
