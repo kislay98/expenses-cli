@@ -494,6 +494,20 @@ def monthly_total(expenses: Iterable[Expense], month: str) -> tuple[Decimal, int
     return sum((e.amount for e in selected), Decimal("0.00")), len(selected)
 
 
+def monthly_totals(expenses: Iterable[Expense]) -> list[tuple[str, Decimal]]:
+    """Sum ``expenses`` per calendar month, oldest month first.
+
+    Months with no expenses are absent, and each returned amount is a
+    ``Decimal`` so no precision is lost on the way to the chart.
+    """
+    totals: dict[str, Decimal] = {}
+    for expense in expenses:
+        totals[expense.month] = (
+            totals.get(expense.month, Decimal("0.00")) + expense.amount
+        )
+    return sorted(totals.items())
+
+
 def sort_expenses(expenses: Sequence[Expense]) -> list[Expense]:
     """Oldest first; ties keep their file order."""
     return sorted(expenses, key=lambda expense: expense.date)

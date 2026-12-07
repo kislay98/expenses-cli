@@ -12,7 +12,7 @@ from typing import Sequence
 from rich.console import Console
 from rich.text import Text
 
-from . import storage
+from . import chart, storage
 from .storage import Expense, ExpenseError
 
 # Amounts above this are shown in red by `list` (when writing to a terminal).
@@ -91,6 +91,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_cmd.add_argument(
         "--month", default=None, help="only export YYYY-MM"
+    )
+
+    chart_cmd = subparsers.add_parser(
+        "chart", help="save a bar chart of monthly totals as a PNG"
+    )
+    chart_cmd.add_argument(
+        "destination",
+        nargs="?",
+        default="chart.png",
+        metavar="PATH",
+        help="output PNG file, default chart.png",
     )
 
     delete = subparsers.add_parser("delete", help="remove the expense with the given line number")
@@ -228,6 +239,13 @@ def _cmd_export(args: argparse.Namespace, path: Path) -> int:
     return 0
 
 
+def _cmd_chart(args: argparse.Namespace, path: Path) -> int:
+    destination = Path(args.destination).expanduser()
+    months = chart.save_monthly_chart(path, destination)
+    print(f"Saved chart of {months} month(s) to {destination}")
+    return 0
+
+
 def _cmd_import(args: argparse.Namespace, path: Path) -> int:
     result = storage.import_expenses(
         path,
@@ -291,6 +309,7 @@ def _cmd_monthly_total(args: argparse.Namespace, path: Path) -> int:
 
 COMMANDS = {
     "add": _cmd_add,
+    "chart": _cmd_chart,
     "export": _cmd_export,
     "import": _cmd_import,
     "list": _cmd_list,

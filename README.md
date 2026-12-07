@@ -1,8 +1,9 @@
 # expenses-cli
 
 A tiny CLI that tracks daily expenses in a CSV file. Runtime dependencies are
-[rich](https://github.com/Textualize/rich), used for coloured `list` output, and
-[openpyxl](https://openpyxl.readthedocs.io/), used by `export`.
+[rich](https://github.com/Textualize/rich), used for coloured `list` output,
+[openpyxl](https://openpyxl.readthedocs.io/), used by `export`, and
+[matplotlib](https://matplotlib.org/), used by `chart`.
 
 ## Install
 
@@ -25,6 +26,8 @@ expenses delete 3                                         # remove row #3 from `
 expenses import statement.csv                             # import a bank statement
 expenses export report.xlsx                               # write an Excel workbook
 expenses export may.xlsx --month 2024-05                  # ...for one month
+expenses chart chart.png                                  # bar chart of monthly totals
+expenses chart                                            # ...defaults to chart.png
 expenses monthly-total --month 2024-05                    # defaults to the current month
 ```
 
@@ -113,6 +116,27 @@ autofilter is added when there are rows. `--month` limits the export to one `YYY
 without changing the CSV. Exporting an empty history still creates the workbook with
 just the header row, and the destination's parent directories are created if needed.
 
+### Charting monthly totals
+
+`chart` saves a bar chart of each month's total as a PNG using
+[matplotlib](https://matplotlib.org/):
+
+```sh
+expenses chart chart.png
+# Saved chart of 12 month(s) to chart.png
+
+expenses chart
+# Saved chart of 12 month(s) to chart.png
+```
+
+Months appear oldest first and only months with expenses get a bar. Each bar is
+labelled with its total, and the chart is rendered with the non-interactive Agg
+backend, so it works over SSH or without a display. The destination is optional
+and defaults to `chart.png`. Parent directories are created as needed and an
+existing file is overwritten atomically. An empty
+history is an error rather than an empty chart, and the CSV is never changed.
+The output is always PNG regardless of the destination's extension.
+
 ### Colour
 
 On a terminal, `list` highlights the header and shows any amount over 100 — and the
@@ -190,4 +214,5 @@ pytest
 `tests/test_storage.py` covers CSV round-trips, validation, editing and deletion;
 `tests/test_cli.py` drives `main()` end to end with a temporary CSV file, including the
 coloured-terminal versus plain-pipe output split; `tests/test_export.py` checks the
-Excel workbook's headers, cell types and month filtering.
+Excel workbook's headers, cell types and month filtering; `tests/test_chart.py` checks
+the monthly aggregation, the chart's bars and labels, and the saved PNG.
